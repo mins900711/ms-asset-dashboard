@@ -1,15 +1,35 @@
 let prices=null,pricesLoading=false,pricesError='',priceSymbol='TQQQ',allPrices=false;
 async function readDailyPrices(basisDate,sinceDate){await ensureSession();const r=await fetch(cfg.url+'/rest/v1/rpc/vr_daily_prices',{method:'POST',headers:{apikey:cfg.key,'Content-Type':'application/json'},body:JSON.stringify({p_token:session.token,p_data:{basisDate,sinceDate}}),signal:AbortSignal.timeout(18000)});const d=await r.json();if(!r.ok)throw Error(d.message||'종가 기록을 불러오지 못했습니다.');if(d?.error){if(d.error==='session_expired')lockGate();throw Error(errors[d.error]||d.error);}return d;}
-function neededBasis(){if(!active())return VR.addDays(nextTuesday(VR.today()),-1);return VR.addDays(['minsu','bobae'].map(id=>VR.cycleFor(state,id)).sort()[0],-1);}
-function priceSince(){return active()?['minsu','bobae'].map(id=>VR.currentAccount(state,id).cycleDate).sort()[0]:VR.addDays(neededBasis(),-14);}
-function applyAutomaticQuote(data){const q=data?.basis;if(!active()||!q||q.basisDate!==neededBasis()||q.basisDate>VR.today())return;
- if(q.hasSplit||q.hasConflict){if(state.quote?.confirmed){state.quote.confirmed=false;persist();}return;}
- if(Object.values(state.drafts).some(d=>d.steps.some(Boolean)))return;
- if(state.quote?.source==='manual'&&state.quote?.confirmed&&state.quote.date===q.basisDate)return;
- if(state.quote?.date===q.basisDate&&state.quote?.actualDate===q.actualDate&&state.quote?.price===q.price&&state.quote.confirmed)return;
- state.quote={price:q.price,date:q.basisDate,actualDate:q.actualDate,source:'automatic_daily',confirmed:true};persist();
+// The database cutoff is yesterday (KST). The returned US session can be earlier.
+function neededBasis(){return VR.addDays(VR.today(),-1);}
+function priceSince(){
+ return active()?['minsu','bobae'].map(id=>VR.currentAccount(state,id).asOf).sort()[0]:VR.addDays(neededBasis(),-14);
 }
-async function loadDailyPrices(){if(!session||!unlocked)return;pricesLoading=true;pricesError='';try{const d=await readDailyPrices(neededBasis(),priceSince());if(!Array.isArray(d?.rows))throw Error('종가 기록 응답이 올바르지 않습니다.');prices=d;applyAutomaticQuote(d);}catch(e){pricesError=e.message;}finally{pricesLoading=false;if(unlocked)render();}}
+function started(d){return d?.steps?.some(Boolean)||d?.quantity!=null||d?.rp!=null;}
+function draftToday(d){return started(d)&&(!d.actualTradeDate||d.actualTradeDate===VR.today());}
+function quoteIssue(q=prices?.basis){
+ if(!q||q.basisDate!==neededBasis())return '';
+ if(q.hasSplit)return '주식분할이 확인되었습니다. 보유 수량과 가격 단위를 확인해 주세요.';
+ if(q.hasConflict)return '종가 출처의 값이 서로 다릅니다. 가격을 확인해 주세요.';
+ return '';
+}
+function usableBasis(q){
+ return !!q&&q.basisDate===neededBasis()&&q.actualDate===VR.previousUSClose(VR.today())&&
+  Number.isFinite(q.price)&&q.price>0&&VR.quoteReady(q.actualDate)&&!quoteIssue(q);
+}
+function applyAutomaticQuote(data){
+ const q=data?.basis,day=VR.today();
+ if(!active()||!q||q.basisDate!==neededBasis())return;
+ if(quoteIssue(q)){
+  if(state.quote?.confirmed&&state.quote.date===q.basisDate){state.quote.confirmed=false;persist();}
+  return;
+ }
+ if(!usableBasis(q)||!['minsu','bobae'].some(id=>VR.tradeDays(VR.cycleFor(state,id)).includes(day)))return;
+ if(VR.quoteValid(state,day)&&(state.quote.source==='manual'||Object.values(state.drafts).some(draftToday)||state.quote.price===q.price))return;
+ state.quote={price:q.price,date:q.basisDate,actualDate:q.actualDate,source:'automatic_daily',confirmed:true};
+ persist();
+}
+async function loadDailyPrices(){if(!session||!unlocked)return;pricesLoading=true;pricesError='';try{const date=neededBasis(),d=await readDailyPrices(date,priceSince());if(!unlocked||date!==neededBasis())return;if(!Array.isArray(d?.rows))throw Error('종가 기록 응답이 올바르지 않습니다.');prices=d;applyAutomaticQuote(d);}catch(e){pricesError=e.message;}finally{pricesLoading=false;if(unlocked)render();}}
 async function refreshDailyPrices(){if(pricesLoading)return;pricesLoading=true;pricesError='';render();try{const r=await api('/functions/v1/vr-daily-prices',{method:'POST',body:{}});if(r.status==='partial')toast('일부 종목 수집을 마치지 못했습니다. 저장된 기록을 확인해 주세요.',true);else toast(r.skipped?'최근 수집 기록을 불러옵니다.':'최신 종가를 수집했습니다.');}catch(e){pricesError=e.message;toast(e.message,true);}finally{pricesLoading=false;await loadDailyPrices();}}
 function collectionTime(v){return v?new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(v)):'아직 없음';}
 function priceSummary(){const last=prices?.latest;if(!last)return pricesError?`<div class="banner">${icon('warning')}종가 기록 조회 실패 · ${E(pricesError)}</div>`:'';const failed=prices.collection?.status==='error'||prices.collection?.status==='partial';return `<div class="price-summary"><span>${icon('chart')}최근 미국장 종가 <b>${E(last.date)}</b> · TQQQ <b>${usd(last.price,4)}</b>${failed?' · 수집 재시도 대기':''}</span><button data-nav="prices">종가 기록 ${icon('arrow')}</button></div>`;}

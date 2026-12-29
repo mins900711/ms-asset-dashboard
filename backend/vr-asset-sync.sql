@@ -1,5 +1,6 @@
 -- Wednesday 09:00 Asia/Seoul, on alternate weeks from 2026-12-02.
--- Only completed Tuesday records are imported. No browser session is needed.
+-- Early and on-time trades share the scheduled Wednesday. Late trades are
+-- caught up the next morning. The idempotency key remains the scheduled Tuesday.
 create table if not exists vr_private.asset_sync_runs (
  account text not null check(account in ('minsu','bobae')),
  cycle_date date not null,
@@ -15,15 +16,24 @@ returns jsonb language plpgsql security invoker set search_path='' as $$
 declare
  local_time timestamp:=p_run_at at time zone 'Asia/Seoul';
  run_date date:=local_time::date;
- trade_date date:=run_date-1;
+ lag_days integer:=(run_date-date '2026-12-02')%14;
+ trade_date date:=run_date-1-lag_days;
+ actual_date date;
  s jsonb; revision bigint; rec jsonb; who text; owner_id text; cash_asset text;
  shares numeric; pool numeric; affected integer; imported integer:=0;
  fx numeric; total numeric; difference numeric;
 begin
  if p_run_at is null or run_date<date '2026-12-02'
-  or (run_date-date '2026-12-02')%14<>0 or local_time::time<time '09:00' then
+  or local_time::time<time '09:00' then
   return jsonb_build_object('status','outside_schedule','imported',0);
  end if;
+ -- No dashboard writes (or target locks) on other mornings unless a late
+ -- trade was actually completed yesterday for this scheduled cycle.
+ if lag_days>0 and not exists (
+  select 1 from vr_private.state st cross join lateral jsonb_array_elements(st.state->'records') r
+  where st.id=1 and r->>'source'='web' and r->>'cycleDate'=trade_date::text
+   and r->>'actualTradeDate'=(run_date-1)::text
+ ) then return jsonb_build_object('status','outside_schedule','imported',0); end if;
  -- Lock the source before targets, matching the VR write path.
  lock table vr_private.state in share mode;
  select state,st.revision into s,revision from vr_private.state st where id=1;
@@ -36,12 +46,17 @@ begin
   if exists(select 1 from vr_private.asset_sync_runs where account=who and cycle_date=trade_date) then continue; end if;
   select value into rec from jsonb_array_elements(s->'records')
    where value->>'account'=who and value->>'cycleDate'=trade_date::text and value->>'source'='web'
+   and ((lag_days=0 and coalesce(value->>'actualTradeDate',value->>'cycleDate')<=trade_date::text)
+     or (lag_days>0 and value->>'actualTradeDate'=(run_date-1)::text))
    order by value->>'createdAt' desc nulls last limit 1;
   -- Draft orders, older balances and imported historical rows are never copied.
   if rec is null then continue; end if;
+  actual_date:=coalesce(rec->>'actualTradeDate',rec->>'cycleDate')::date;
   if jsonb_typeof(rec->'holdings') is distinct from 'number'
    or jsonb_typeof(rec->'pool') is distinct from 'number'
-   or rec->>'asOf' is distinct from trade_date::text then raise exception 'invalid_vr_balance'; end if;
+   or rec->>'asOf' is distinct from actual_date::text
+   or actual_date<=trade_date-14 or actual_date>run_date-1
+   or (rec->>'actualTradeDate' is not null and extract(isodow from actual_date)>5) then raise exception 'invalid_vr_balance'; end if;
   shares:=(rec->>'holdings')::numeric; pool:=(rec->>'pool')::numeric;
   if shares<0 or shares<>trunc(shares) or pool<0 then raise exception 'invalid_vr_quantity'; end if;
   owner_id:=case who when 'minsu' then 'dad' else 'mom' end;
@@ -90,4 +105,9 @@ revoke all on function vr_private.sync_asset_dashboard(timestamptz) from public,
 
 -- Cron is UTC. The function enforces the 14-day interval and per-account idempotency.
 select cron.schedule('vr-to-assets-biweekly-wednesday','0 0 * * 3',
+ 'select vr_private.sync_asset_dashboard();');
+
+-- The existing Wednesday run also covers the following Tuesday's late entry.
+-- Other eligible weekdays need only a Tuesday / Thursday–Saturday check.
+select cron.schedule('vr-to-assets-late-trades','0 0 * * 2,4-6',
  'select vr_private.sync_asset_dashboard();');

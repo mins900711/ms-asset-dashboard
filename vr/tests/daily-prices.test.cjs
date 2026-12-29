@@ -15,6 +15,7 @@ const e={innerHTML:'',textContent:'',value:'',isConnected:false,addEventListener
 const u=vm.createContext({console,Intl,Date,Map,Number,Promise,URL,AbortSignal,structuredClone,setTimeout(){},clearTimeout(){},sessionStorage:{getItem(){return null},setItem(){}},localStorage:{getItem(){return null}},document:{querySelector(){return e},querySelectorAll(){return[]},addEventListener(){}},window:{addEventListener(){}}});
 vm.runInContext(fs.readFileSync(path.join(root,'src/engine.js'),'utf8'),u);u.VR=u.VR||u.window.VR;vm.runInContext(fs.readFileSync(path.join(root,'src/prices.js'),'utf8'),u);vm.runInContext(fs.readFileSync(path.join(root,'src/app.js'),'utf8'),u);
 test('automatic quote avoids active trades and manual confirmed quotes; split blocks confirmation',()=>vm.runInContext(`
+VR.today=()=>'2026-10-27';VR.quoteReady=()=>true;
 state=makeDemo();state.demo=false;unlocked=true;persist=()=>{};state.quote={price:100,date:neededBasis(),source:'excel_snapshot',confirmed:false};
 const q={basis:{basisDate:neededBasis(),actualDate:neededBasis(),price:68.43,hasSplit:false,hasConflict:false}};
 applyAutomaticQuote(q);if(!state.quote.confirmed||state.quote.price!==68.43)throw Error('automatic quote not applied');
@@ -22,7 +23,7 @@ state.quote={price:77,date:neededBasis(),source:'manual',confirmed:true};applyAu
 state.quote.source='excel_snapshot';state.drafts={test:{steps:[true,false,false,false]}};applyAutomaticQuote(q);if(state.quote.price!==77)throw Error('active trade price overwritten');
 applyAutomaticQuote({basis:{...q.basis,hasSplit:true}});if(state.quote.confirmed)throw Error('split did not block');
 `,u));
-test('dashboard latest price does not change Monday order calculation',()=>vm.runInContext(`
+test('dashboard latest price does not change the confirmed order price',()=>vm.runInContext(`
 state.drafts={};state.quote.price=50;prices={latest:{price:90}};
 const a=VR.currentAccount(state,'minsu');if(accountPlan().stock!==a.holdings*50)throw Error('latest quote used for order');if(quotePrice()!==90)throw Error('dashboard did not use latest quote');
 `,u));
