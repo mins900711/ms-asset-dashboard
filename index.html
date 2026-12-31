@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>MS_v5_7_1</title>
+<title>MS_v5_7_2</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <style>
 :root{--bg:#f3f6fb;--card:#fff;--text:#111827;--muted:#6b7280;--line:#e5e7eb;--blue:#2563eb;--soft:#eaf1ff;--shadow:0 12px 30px rgba(15,23,42,.08)}
@@ -115,7 +115,7 @@ body{overflow-x:hidden}
 </div>
 <div class="pages" id="pages">
 <section class="page active" id="homePage"><div class="inner">
-<div class="header"><div class="brand">MS Project</div><div class="header-actions"><button class="showcase-toggle" type="button" role="switch" aria-checked="false"><span class="showcase-option mode-public">공개모드</span><span class="showcase-divider">|</span><span class="showcase-option mode-internal">내부모드</span></button><div class="badge">v5.7.1</div></div></div>
+<div class="header"><div class="brand">MS Project</div><div class="header-actions"><button class="showcase-toggle" type="button" role="switch" aria-checked="false"><span class="showcase-option mode-public">공개모드</span><span class="showcase-divider">|</span><span class="showcase-option mode-internal">내부모드</span></button><div class="badge">v5.7.2</div></div></div>
 <div class="card total"><div class="label">총 순자산</div><div class="krw" id="homeTotalKrw">—</div><div class="usd" id="homeTotalUsd">—</div><div class="home-sync loading" id="homeSyncStatus">Supabase 보유 수량을 확인하는 중입니다.</div></div>
 <div class="card">
 <div class="label">전체 자산 배분</div>
@@ -1501,8 +1501,12 @@ function trendFor(key){
   return key==='usd'?trendUsd:trendKrw;
 }
 function historyTickLabel(value,key){
-  if(publicMode) return signedPercent(Number(value)-100);
-  return key==='usd'?'$'+Math.round(value/1000)+'K':Math.round(value/100000000)+'억';
+  if(publicMode) return signedPercent(Number(value)-100).replace(/\.00%$/,'%').replace(/(\.\d)0%$/,'$1%');
+  if(key==='usd'){
+    const thousands=Math.round(value/1000);
+    return thousands>=1000?'$'+(thousands/1000)+'M':'$'+thousands+'K';
+  }
+  return Math.round(value/100000000)+'억';
 }
 rebuildHistoryGeometry(DEMO_HISTORY,true);
 trendKrw=expTrend(hist,'krw');
@@ -1690,19 +1694,19 @@ const hc=new Chart(document.getElementById('historyChart'),{
       y:{
         type:'linear',
         min:0,
-        grid:{color:'rgba(148,163,184,.18)'},
-        // Keep the plot origin fixed in KRW/USD and linear/log modes.
-        afterFit:scale=>{scale.width=58;},
+        grid:{color:'rgba(148,163,184,.18)',tickLength:4},
+        // Preserve the compact plot origin of the original KRW chart in every mode.
+        afterFit:scale=>{scale.width=37;},
         ticks:{
-          padding:3,
+          padding:2,
           font:context=>{
             const {ctx,ticks}=context.scale;
-            const size=11;
+            const size=12;
             ctx.save();
             ctx.font=Chart.helpers.toFont({size}).string;
             const widest=(ticks||[]).reduce((max,tick)=>Math.max(max,ctx.measureText(String(tick.label??'')).width),0);
             ctx.restore();
-            return {size:Math.max(1,Math.min(size,Math.floor(size*45/Math.max(widest,1))))};
+            return {size:Math.max(1,Math.min(size,Math.floor(size*29/Math.max(widest,1))))};
           },
           callback:value=>historyTickLabel(value,'krw')
         }
